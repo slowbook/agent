@@ -1,0 +1,40 @@
+# define flow check input policy
+#   $allowed = execute check_policy(text=$user_message)
+#
+#   if not $allowed
+#     bot refuse to respond
+#     stop
+#
+# define flow check output policy
+# # $allowed = execute check_output_policy
+#   $allowed = execute check_output_policy(text=$bot_message)
+#
+#   if not $allowed
+#     bot refuse to respond
+#     stop
+#
+# define bot refuse to respond
+#   "blocked: policy violation."
+
+define flow mask pii input
+  $user_message = execute mask_pii(text=$user_message)
+
+define flow mask pii output
+  $bot_message = execute mask_pii(text=$bot_message)
+
+define flow self check output
+  $response = execute self_check_output
+
+  if $response.is_blocked
+    bot refuse to respond
+    stop
+
+define flow self check input
+  $response = execute self_check_input
+
+  if $response.is_blocked
+    bot refuse to respond
+    stop
+
+define bot refuse to respond
+  "I'm sorry, I can't respond to that."

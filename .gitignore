@@ -1,0 +1,14 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+uploads/
+extracted_images/
+backend-test/
+chroma_db/
+.langgraph_api/
+node_modules/
+frontend/dist/
+.python-version.bak
+*.tsbuildinfo

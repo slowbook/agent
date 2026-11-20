@@ -1,0 +1,6 @@
+-r requirements.txt
+langgraph-cli[inmem]
+langsmith
+openevals
+langchain-google-genai
+streamlit==1.67.0  # legacy app.py UI

@@ -1,0 +1,9 @@
+{
+    "dependencies": [
+        "."
+    ],
+    "graphs": {
+        "deepagent": "./studio_agent.py:agent"
+    },
+    "env": ".env"
+}

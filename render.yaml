@@ -1,0 +1,50 @@
+services:
+  # FastAPI backend (agent, RAG, uploads)
+  - type: web
+    name: deep-agent-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.4
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: MISTRAL_API_KEY
+        sync: false
+      - key: PINECONE_API_KEY
+        sync: false
+      - key: POSTGRES_DB_URI
+        sync: false
+      - key: GEMINI_VISION_MODEL
+        value: gemini-3.1-flash-lite
+      - key: PINECONE_NAMESPACE
+        value: demo
+      - key: PINECONE_DENSE_INDEX
+        value: rag-dense
+      - key: PINECONE_SPARSE_INDEX
+        value: rag-sparse
+      - key: LANGCHAIN_TRACING_V2
+        value: "false"
+      # Lock down to your frontend URL once deployed, e.g. https://deep-agent-ui.onrender.com
+      - key: FRONTEND_ORIGIN
+        value: "*"
+
+  # React frontend (static site, free and always on)
+  - type: web
+    name: deep-agent-ui
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      # Public URL of the API service. If Render gives the API a different
+      # URL (name taken), update this in the dashboard and redeploy the UI.
+      - key: VITE_API_URL
+        value: https://deep-agent-api.onrender.com

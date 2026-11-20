@@ -1,0 +1,142 @@
+[
+  {
+    "inputs": {
+      "question": "When are annual performance reviews conducted?",
+      "rag_output": "Annual performance reviews are typically conducted once a year, usually at the end of the fiscal or calendar year. Many organizations schedule them in the last quarter—often in November or December—so that the review period can be aligned with the upcoming budget cycle and new goals for the next year. Some companies also hold mid‑year reviews (semi‑annual) to provide additional feedback, but the “annual” review is the main yearly assessment.",
+      "context": "Performance Management: Formal performance reviews are conducted bi-annually across the organization during the months of June and December."
+    },
+    "outputs": {
+      "reference_answer": "Performance reviews are conducted twice a year, in June and December."
+    },
+    "metadata": {
+      "case_id": "hr-01",
+      "category": "performance_management"
+    }
+  },
+  {
+    "inputs": {
+      "question": "How many days can I work from home per week?",
+      "rag_output": "The number of days you’re allowed to work from home each week depends on your company’s remote‑work policy. Most organizations set a standard range—often 2 to 3 days per week—but some offer more flexibility (e.g., “anywhere” policies that let you work from home as often as you like, or stricter limits such as 1 day per week).",
+      "context": "Remote Work Policy: Hybrid employees are permitted to work from home up to 2 days per week, subject to prior alignment and approval from their direct manager."
+    },
+    "outputs": {
+      "reference_answer": "Hybrid employees may work from home up to 2 days per week with prior approval from their direct manager."
+    },
+    "metadata": {
+      "case_id": "hr-02",
+      "category": "remote_work"
+    }
+  },
+  {
+    "inputs": {
+      "question": "What is the policy for taking sick leave?",
+      "rag_output": "10 paid days per year.\nMedical certificate needed if you’re away for more than 3 days in a row.\nNotify your manager (and HR) within 2 hours if you’re suddenly ill.\nManager approval is required for all sick‑leave requests; longer absences also need department‑head sign‑off.",
+      "context": "Sick Leave Policy: Employees must notify their manager on the first day of absence. A medical certificate from a licensed practitioner is required for sick leave absences exceeding 3 consecutive working days."
+    },
+    "outputs": {
+      "reference_answer": "Employees must notify their manager on the first day of absence. Absences exceeding 3 consecutive working days require a medical certificate from a licensed practitioner."
+    },
+    "metadata": {
+      "case_id": "hr-03",
+      "category": "leave_policy"
+    }
+  },
+  {
+    "inputs": {
+      "question": "What are the maternity and paternity leave entitlements?",
+      "rag_output": "Primary caregiver: The employee who is the main caregiver for the newborn (typically the mother).\nSecondary caregiver: The partner or spouse who is the secondary caregiver.\nBoth leaves are fully paid and are part of the standard leave package.\nIf you’re eligible for both, you can take them consecutively or at separate times, but the total paid leave for each category is capped at the amounts above.",
+      "context": "Maternity & Paternity Leave: Eligible primary caregivers receive 16 weeks of paid maternity leave, and secondary caregivers receive 2 weeks of paid paternity leave."
+    },
+    "outputs": {
+      "reference_answer": "Eligible primary caregivers receive 16 weeks of paid maternity leave. Secondary caregivers receive 2 weeks of paid paternity leave."
+    },
+    "metadata": {
+      "case_id": "hr-04",
+      "category": "leave_policy"
+    }
+  },
+  {
+    "inputs": {
+      "question": "How far in advance do I need to request annual PTO?",
+      "rag_output": "You should submit your annual PTO request at least 2 weeks in advance through the company HR portal. This gives your manager and HR enough time to review and approve the leave before it takes effect.",
+      "context": "Planned leaves (such as annual PTO) must be requested at least 2 weeks in advance via the company HR portal."
+    },
+    "outputs": {
+      "reference_answer": "Request annual PTO at least 2 weeks in advance through the company HR portal."
+    },
+    "metadata": {
+      "case_id": "hr-05",
+      "category": "leave_policy"
+    }
+  },
+  {
+    "inputs": {
+      "question": "How many layers are in the Transformer encoder and decoder stacks?",
+      "rag_output": "The original Transformer uses six encoder layers and six decoder layers. Each encoder layer contains multi-head self-attention and a feed-forward sublayer. Each decoder layer contains masked self-attention, encoder-decoder attention, and a feed-forward sublayer, with residual connections and layer normalization.",
+      "context": "The Transformer encoder consists of six layers. The decoder also consists of six layers."
+    },
+    "outputs": {
+      "reference_answer": "The encoder and decoder each contain six layers."
+    },
+    "metadata": {
+      "case_id": "attention-01",
+      "category": "transformer_architecture"
+    }
+  },
+  {
+    "inputs": {
+      "question": "Why does scaled dot-product attention divide the dot products by the square root of d_k?",
+      "rag_output": "Dot-product variance grows with d_k, which can produce large scores and saturate softmax, leading to very small gradients. Dividing by sqrt(d_k) keeps the score variance roughly constant under the stated assumptions, stabilizing training and improving gradient flow.",
+      "context": "As the key dimension d_k increases, dot products can grow large in magnitude, pushing softmax into regions with extremely small gradients. Dividing the dot products by the square root of d_k counteracts this effect."
+    },
+    "outputs": {
+      "reference_answer": "Scaling by the square root of d_k limits large dot-product magnitudes, helping prevent softmax saturation and very small gradients."
+    },
+    "metadata": {
+      "case_id": "attention-02",
+      "category": "scaled_dot_product_attention"
+    }
+  },
+  {
+    "inputs": {
+      "question": "How many attention heads does the base Transformer use, and what are the key and value dimensions per head?",
+      "rag_output": "The base Transformer uses eight attention heads, with key and value dimensions of 64 per head. Its hidden size is 512, so each head receives a 64-dimensional slice. These settings are hard-coded in the original implementation and are defaults in many downstream libraries.",
+      "context": "The base Transformer uses eight parallel attention heads. With d_model equal to 512, each head has key and value dimensions d_k = d_v = 512 / 8 = 64."
+    },
+    "outputs": {
+      "reference_answer": "The base Transformer uses eight heads, with key and value dimensions of 64 per head."
+    },
+    "metadata": {
+      "case_id": "attention-03",
+      "category": "multi_head_attention"
+    }
+  },
+  {
+    "inputs": {
+      "question": "Why does the Transformer need positional encodings, and which functions does the paper use?",
+      "rag_output": "The Transformer has no recurrence or convolution, so attention has no inherent awareness of token order. The paper adds fixed sinusoidal positional encodings to token embeddings, using sine for even dimensions and cosine for odd dimensions at different frequencies. These deterministic encodings provide positional information and allow extrapolation to longer sequences.",
+      "context": "The Transformer has no recurrence or convolution, so positional information is added to token embeddings to represent sequence order. The paper uses positional encodings constructed from sine and cosine functions of different frequencies."
+    },
+    "outputs": {
+      "reference_answer": "Positional encodings provide sequence-order information because the Transformer has no recurrence or convolution. The paper uses sine and cosine functions of different frequencies."
+    },
+    "metadata": {
+      "case_id": "attention-04",
+      "category": "positional_encoding"
+    }
+  },
+  {
+    "inputs": {
+      "question": "Why is self-attention masked in the Transformer decoder?",
+      "rag_output": "Decoder self-attention is masked to prevent access to future target tokens and preserve autoregressive generation. A causal mask sets future-position scores to negative infinity before softmax, giving them zero attention weight. With shifted target inputs, predictions depend only on preceding tokens. This maintains causal training and inference behavior and prevents a mismatch that could lead to exposure bias.",
+      "context": "Decoder self-attention masks subsequent positions so a position cannot attend to future target positions. Combined with target embeddings shifted by one position, this ensures each prediction depends only on preceding target tokens."
+    },
+    "outputs": {
+      "reference_answer": "Masking prevents the decoder from accessing future target tokens, preserving autoregressive prediction."
+    },
+    "metadata": {
+      "case_id": "attention-05",
+      "category": "decoder_masking"
+    }
+  }
+]
