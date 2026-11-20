@@ -44,6 +44,8 @@ services:
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
     envVars:
+      - key: NODE_VERSION
+        value: "24"
       # Public URL of the API service. If Render gives the API a different
       # URL (name taken), update this in the dashboard and redeploy the UI.
       - key: VITE_API_URL
