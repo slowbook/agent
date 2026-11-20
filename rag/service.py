@@ -537,6 +537,14 @@ def resolve_image(image_id: str) -> dict | None:
     row = figure_store.load(image_id)
     if not row:
         return None
+    # Cache the PNG and its metadata locally for later requests.
     folder.mkdir(parents=True, exist_ok=True)
-    png_path.write_bytes(row.pop("png"))  # cache locally for later requests
-    return {**row, "path": str(png_path.resolve())}
+    png_path.write_bytes(row.pop("png"))
+    record = {**row, "path": str(png_path.resolve())}
+    try:
+        cached = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else []
+        cached = [r for r in cached if r.get("image_id") != image_id] + [record]
+        manifest_path.write_text(json.dumps(cached, indent=2, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError):
+        logger.warning("Could not update figure cache manifest for %s", image_id)
+    return record
