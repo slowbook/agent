@@ -27,6 +27,8 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pinecone import Pinecone, ServerlessSpec
 from pydantic import BaseModel
 
+from rag import figure_store
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 IMAGE_DIR = BASE_DIR / "extracted_images"
 IMAGE_ID_PATTERN = r"[a-f0-9]{16}_[1-9]\d*"
@@ -384,6 +386,12 @@ class RAGService:
         (out_dir / "manifest.json").write_text(
             json.dumps(figures, indent=2, ensure_ascii=False), encoding="utf-8"
         )
+        # Persist crops in Postgres; local disk is wiped on free-tier restarts.
+        figure_store.save([
+            {**{k: f[k] for k in ("image_id", "source", "page", "kind", "summary", "ocr_text")},
+             "png": Path(f["path"]).read_bytes()}
+            for f in figures
+        ])
 
         docs = self.splitter.split_documents(text_docs)
         for fig in figures:
@@ -507,18 +515,28 @@ def get_rag_service() -> RAGService:
 
 
 def resolve_image(image_id: str) -> dict | None:
-    """Resolve an image/table ID to its saved crop."""
+    """Resolve an image/table ID to its crop: local cache first, then Postgres."""
     if not re.fullmatch(IMAGE_ID_PATTERN, image_id):
         return None
 
     folder = IMAGE_DIR / image_id.split("_")[0]
-    manifest_path = folder / "manifest.json"
-    if not manifest_path.exists():
-        return None
+    png_path = folder / f"{image_id}.png"
 
-    for image in json.loads(manifest_path.read_text(encoding="utf-8")):
-        if image.get("image_id") == image_id:
-            path = Path(image["path"]).resolve()
-            if path.is_relative_to(folder.resolve()) and path.is_file():
-                return {**image, "path": str(path)}
-    return None
+    meta = {}
+    manifest_path = folder / "manifest.json"
+    if manifest_path.exists():
+        meta = next(
+            (r for r in json.loads(manifest_path.read_text(encoding="utf-8"))
+             if r.get("image_id") == image_id),
+            {},
+        )
+
+    if png_path.is_file():
+        return {"image_id": image_id, **meta, "path": str(png_path.resolve())}
+
+    row = figure_store.load(image_id)
+    if not row:
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    png_path.write_bytes(row.pop("png"))  # cache locally for later requests
+    return {**row, "path": str(png_path.resolve())}

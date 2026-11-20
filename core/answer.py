@@ -88,8 +88,13 @@ def build_answer(turn: list) -> dict:
                     seen.add(key)
                     sources.append({"file": name, "page": int(number) if label == "page" else None})
 
+    # Cite only files the answer actually mentions; if it names none, cite the
+    # best match. Search returns 5 chunks and the weaker ones are often unrelated.
+    mentioned = [s for s in sources if s["file"].lower() in text.lower()]
+    sources = mentioned or sources[:1]
+
     return {
         "text": re.sub(IMAGE_MARKER, "", text).strip(),
         "figures": figures,
-        "sources": sources[:5],
+        "sources": sources[:4],
     }
