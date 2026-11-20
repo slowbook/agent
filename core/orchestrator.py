@@ -253,7 +253,9 @@ def get_checkpointer():
     global _db_pool, _checkpointer
 
     if _checkpointer is None:
-        db_uri = os.getenv("POSTGRES_DB_URI")
+        # Strip whitespace and stray quotes (common when pasting into a
+        # hosting dashboard, which doesn't remove them like dotenv does).
+        db_uri = (os.getenv("POSTGRES_DB_URI") or "").strip().strip("'\"").strip()
 
         if not db_uri:
             # Local testing without a database: memory lasts until restart.

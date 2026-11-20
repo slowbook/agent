@@ -22,6 +22,14 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
+# Hosting dashboards keep quotes pasted around values (dotenv strips them).
+for _key in (
+    "POSTGRES_DB_URI", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
+    "MISTRAL_API_KEY", "PINECONE_API_KEY", "VITE_API_URL", "FRONTEND_ORIGIN",
+):
+    if _key in os.environ:
+        os.environ[_key] = os.environ[_key].strip().strip("'\"").strip()
+
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
