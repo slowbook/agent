@@ -134,7 +134,11 @@ function ChatApp({ user, status, onSignOut, onUserChange }: ChatAppProps) {
       .catch(() => {});
   }, [refreshConversations]);
 
-  useEffect(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), [messages, activeId]);
+  // Braces matter: newer browsers return a Promise from scrollIntoView, and
+  // React would treat a returned value as a cleanup function and crash.
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, activeId]);
 
   // Image viewer: close with Esc, and with the phone's Back button.
   useEffect(() => {
