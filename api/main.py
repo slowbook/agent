@@ -1,10 +1,18 @@
 """FastAPI backend for the Deep Agent orchestrator.
 
-Endpoints
-  GET  /health              liveness check (used by Render)
-  POST /chat                run the agent; streams Server-Sent Events
-  POST /upload              index a document into Pinecone
-  GET  /figures/{image_id}  serve a cropped PDF figure
+Public
+  GET    /health                          liveness check (used by Render)
+  POST   /auth/signup, /auth/login        email + password, returns a JWT
+  GET    /figures/{image_id}              cropped PDF figure (IDs are unguessable hashes)
+
+Signed in (Authorization: Bearer <token>)
+  GET    /auth/me
+  POST   /chat                            run the agent; streams Server-Sent Events
+  GET    /conversations                   list the user's chats
+  GET    /conversations/{id}/messages     messages of one chat
+  DELETE /conversations/{id}
+  POST   /upload                          index a private document
+  GET    /documents                       the user's uploaded documents
 """
 
 import json
@@ -25,17 +33,18 @@ load_dotenv(BASE_DIR / ".env")
 # Hosting dashboards keep quotes pasted around values (dotenv strips them).
 for _key in (
     "POSTGRES_DB_URI", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
-    "MISTRAL_API_KEY", "PINECONE_API_KEY", "VITE_API_URL", "FRONTEND_ORIGIN",
+    "MISTRAL_API_KEY", "PINECONE_API_KEY", "FRONTEND_ORIGIN", "JWT_SECRET",
 ):
     if _key in os.environ:
         os.environ[_key] = os.environ[_key].strip().strip("'\"").strip()
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel, Field
 
+from api import auth, db
 from core.answer import build_answer, latest_turn
 from core.orchestrator import build_deep_agent
 from rag.service import get_rag_service, resolve_image
@@ -48,8 +57,7 @@ ALLOWED_SUFFIXES = {".pdf", ".md", ".txt", ".csv"}
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
 MAX_MESSAGES_PER_DAY = int(os.getenv("MAX_MESSAGES_PER_DAY", "40"))
 MAX_UPLOADS_PER_DAY = int(os.getenv("MAX_UPLOADS_PER_DAY", "5"))
-THREAD_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
-USER_ID = THREAD_ID  # same format: random ID generated per browser
+CONVERSATION_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 STEP_LABELS = {
     "query_rag_pipeline": "Searching documents",
@@ -66,6 +74,7 @@ state = {}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    db.init()
     state["agent"] = await build_deep_agent()
     yield
 
@@ -86,13 +95,13 @@ def _origins() -> list[str]:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins(),
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 
 
-# --- Simple per-IP daily quotas (protects free-tier API keys) --------------
-_usage: dict[tuple[str, str, int], int] = defaultdict(int)
+# --- Rate limits (protect free-tier keys and slow down password guessing) ---
+_usage: dict[tuple, int] = defaultdict(int)
 _usage_lock = threading.Lock()
 
 
@@ -101,35 +110,66 @@ def _client_ip(request: Request) -> str:
     return forwarded.split(",")[0].strip() if forwarded else request.client.host
 
 
-def _check_quota(request: Request, kind: str, limit: int):
-    key = (_client_ip(request), kind, int(time.time() // 86400))
+def _limit(key: str, kind: str, limit: int, window_seconds: int, message: str):
+    bucket = (key, kind, int(time.time() // window_seconds))
     with _usage_lock:
-        if _usage[key] >= limit:
-            raise HTTPException(429, f"Daily demo limit reached ({limit} {kind}). Try again tomorrow.")
-        _usage[key] += 1
+        if _usage[bucket] >= limit:
+            raise HTTPException(429, message)
+        _usage[bucket] += 1
 
 
-# --- Routes ----------------------------------------------------------------
+# --- Public routes ---------------------------------------------------------
 @app.get("/health")
 def health():
     return {"ok": True}
 
 
+class Credentials(BaseModel):
+    email: str = Field(max_length=320)
+    password: str = Field(max_length=200)
+
+
+@app.post("/auth/signup")
+def signup(body: Credentials, request: Request):
+    _limit(_client_ip(request), "signup", 5, 86400, "Too many sign-ups from this network today.")
+    return auth.signup(body.email, body.password)
+
+
+@app.post("/auth/login")
+def login(body: Credentials, request: Request):
+    _limit(_client_ip(request), "login", 20, 3600, "Too many sign-in attempts. Try again in an hour.")
+    return auth.login(body.email, body.password)
+
+
+@app.get("/figures/{image_id}")
+def figure(image_id: str):
+    record = resolve_image(image_id)
+    if not record:
+        raise HTTPException(404, "Figure not available.")
+    return FileResponse(record["path"], headers={"Cache-Control": "private, max-age=86400"})
+
+
+# --- Signed-in routes ------------------------------------------------------
+@app.get("/auth/me")
+def me(user: dict = Depends(auth.current_user)):
+    return user
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
-    thread_id: str
-    user_id: str
+    conversation_id: str
 
 
 def _sse(payload: dict) -> str:
-    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+    return f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
 
 
-def _run_agent(message: str, thread_id: str, user_id: str):
+def _run_agent(message: str, conversation_id: str, user_id: str):
     """Sync generator: stream agent steps, then the final answer, as SSE."""
     agent = state["agent"]
-    # user_id scopes document search to shared demo docs + this user's uploads.
-    config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
+    # thread_id keys agent memory; user_id scopes document search.
+    config = {"configurable": {"thread_id": f"{user_id}:{conversation_id}", "user_id": user_id}}
+    steps, todos = [], []
 
     try:
         for update in agent.stream(
@@ -140,48 +180,77 @@ def _run_agent(message: str, thread_id: str, user_id: str):
             for node_update in update.values():
                 if not isinstance(node_update, dict):
                     continue
-                if todos := node_update.get("todos"):
+                if node_update.get("todos"):
+                    todos = node_update["todos"]
                     yield _sse({"type": "todos", "todos": todos})
                 for msg in node_update.get("messages", []) or []:
                     if isinstance(msg, AIMessage):
                         for call in msg.tool_calls or []:
                             name = call.get("name", "")
-                            detail = call.get("args", {}).get("subagent_type") or call.get("args", {}).get("query")
-                            yield _sse({
-                                "type": "step",
+                            args = call.get("args", {})
+                            step = {
                                 "tool": name,
                                 "label": STEP_LABELS.get(name, name),
-                                "detail": detail,
-                            })
+                                "detail": args.get("subagent_type") or args.get("query"),
+                            }
+                            steps.append(step)
+                            yield _sse({"type": "step", **step})
 
         messages = agent.get_state(config).values.get("messages", [])
-        yield _sse({"type": "answer", **build_answer(latest_turn(messages))})
+        answer = build_answer(latest_turn(messages))
+        db.add_message(conversation_id, "assistant", {**answer, "steps": steps, "todos": todos})
+        yield _sse({"type": "answer", **answer})
     except Exception as exc:
         logger.exception("Agent run failed")
-        yield _sse({"type": "error", "message": f"Agent error: {exc}"})
+        error = f"Agent error: {exc}"
+        db.add_message(conversation_id, "assistant", {"text": error, "error": True, "steps": steps})
+        yield _sse({"type": "error", "message": error})
 
 
 @app.post("/chat")
-def chat(body: ChatRequest, request: Request):
-    if not THREAD_ID.match(body.thread_id) or not USER_ID.match(body.user_id):
-        raise HTTPException(400, "Invalid thread_id or user_id.")
-    # Namespace threads by user so one visitor can't resume another's thread.
-    thread_id = f"{body.user_id}:{body.thread_id}"
-    _check_quota(request, "messages", MAX_MESSAGES_PER_DAY)
+def chat(body: ChatRequest, user: dict = Depends(auth.current_user)):
+    if not CONVERSATION_ID.match(body.conversation_id):
+        raise HTTPException(400, "Invalid conversation_id.")
+    _limit(user["id"], "messages", MAX_MESSAGES_PER_DAY, 86400,
+           f"Daily limit reached ({MAX_MESSAGES_PER_DAY} messages). Try again tomorrow.")
+
+    question = body.message.strip()
+    title = question if len(question) <= 60 else question[:60] + "…"
+    if not db.ensure_conversation(body.conversation_id, user["id"], title):
+        raise HTTPException(404, "Conversation not found.")
+    db.add_message(body.conversation_id, "user", {"text": question})
+
     return StreamingResponse(
-        _run_agent(body.message.strip(), thread_id, body.user_id),
+        _run_agent(question, body.conversation_id, user["id"]),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.get("/conversations")
+def conversations(user: dict = Depends(auth.current_user)):
+    return db.list_conversations(user["id"])
+
+
+@app.get("/conversations/{conversation_id}/messages")
+def conversation_messages(conversation_id: str, user: dict = Depends(auth.current_user)):
+    messages = db.get_messages(conversation_id, user["id"])
+    if messages is None:
+        raise HTTPException(404, "Conversation not found.")
+    return messages
+
+
+@app.delete("/conversations/{conversation_id}")
+def delete_conversation(conversation_id: str, user: dict = Depends(auth.current_user)):
+    db.delete_conversation(conversation_id, user["id"])
+    return {"ok": True}
 
 
 _index_lock = threading.Lock()
 
 
 @app.post("/upload")
-def upload(request: Request, file: UploadFile = File(...), user_id: str = Form(...)):
-    if not USER_ID.match(user_id):
-        raise HTTPException(400, "Invalid user_id.")
+def upload(file: UploadFile = File(...), user: dict = Depends(auth.current_user)):
     name = Path(file.filename or "").name
     suffix = Path(name).suffix.lower()
     if suffix not in ALLOWED_SUFFIXES:
@@ -191,29 +260,29 @@ def upload(request: Request, file: UploadFile = File(...), user_id: str = Form(.
     if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(413, f"File too large (max {MAX_UPLOAD_MB} MB).")
 
-    _check_quota(request, "uploads", MAX_UPLOADS_PER_DAY)
+    _limit(user["id"], "uploads", MAX_UPLOADS_PER_DAY, 86400,
+           f"Daily limit reached ({MAX_UPLOADS_PER_DAY} uploads). Try again tomorrow.")
 
     # One indexing job at a time keeps memory and Gemini usage bounded.
     if not _index_lock.acquire(blocking=False):
         raise HTTPException(429, "Another document is being indexed. Try again in a minute.")
     try:
-        user_dir = UPLOAD_DIR / user_id
+        user_dir = UPLOAD_DIR / user["id"]
         user_dir.mkdir(parents=True, exist_ok=True)
         safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
         path = user_dir / safe_name
         path.write_bytes(data)
-        result = get_rag_service().index_file(str(path), owner=user_id)
+        result = get_rag_service().index_file(str(path), owner=user["id"])
     finally:
         _index_lock.release()
 
-    if result.startswith("Indexing failed"):
+    failed = result.startswith("Indexing failed")
+    db.add_document(user["id"], safe_name, "error" if failed else "done")
+    if failed:
         raise HTTPException(500, result)
     return {"message": result, "file": safe_name}
 
 
-@app.get("/figures/{image_id}")
-def figure(image_id: str):
-    record = resolve_image(image_id)
-    if not record:
-        raise HTTPException(404, "Figure not available (it may have been cleared on restart).")
-    return FileResponse(record["path"], headers={"Cache-Control": "public, max-age=86400"})
+@app.get("/documents")
+def documents(user: dict = Depends(auth.current_user)):
+    return db.list_documents(user["id"])

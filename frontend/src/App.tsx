@@ -1,59 +1,30 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import AuthScreen from "./AuthScreen";
 import {
   API_URL,
   checkHealth,
+  deleteConversation,
   figureUrl,
+  getMessages,
+  getToken,
+  listConversations,
+  listDocuments,
+  me,
+  setToken,
+  setUnauthorizedHandler,
   streamChat,
   uploadDocument,
+  type ChatMessage,
+  type ConversationSummary,
   type Figure,
-  type Source,
-  type Step,
-  type Todo,
+  type User,
 } from "./api";
 
-type Message = {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  steps?: Step[];
-  todos?: Todo[];
-  figures?: Figure[];
-  sources?: Source[];
-  error?: boolean;
-  pending?: boolean;
-};
-
+type Message = ChatMessage & { pending?: boolean };
 type ServerStatus = "checking" | "waking" | "online" | "offline";
-
-type Conversation = { id: string; title: string; messages: Message[]; updatedAt: number };
 type Upload = { id: string; name: string; state: "indexing" | "done" | "error"; note: string };
-
-function loadConversations(): Conversation[] {
-  try {
-    const saved = JSON.parse(localStorage.getItem("conversations") || "null");
-    if (Array.isArray(saved)) return saved;
-    // Migrate the single chat saved by the previous version.
-    const oldMessages = JSON.parse(localStorage.getItem("messages") || "[]");
-    if (oldMessages.length) {
-      return [{
-        id: localStorage.getItem("threadId") || newThreadId(),
-        title: titleFrom(oldMessages),
-        messages: oldMessages,
-        updatedAt: Date.now(),
-      }];
-    }
-  } catch {
-    /* ignore corrupt storage */
-  }
-  return [];
-}
-
-function titleFrom(messages: Message[]): string {
-  const first = messages.find((m) => m.role === "user")?.text || "New chat";
-  return first.length > 40 ? `${first.slice(0, 40)}…` : first;
-}
 
 const EXAMPLES = [
   { icon: "📊", text: "How many units were shipped in Q4?" },
@@ -71,40 +42,77 @@ const CAPABILITIES = [
   ["🐘", "Memory", "Postgres-backed conversation threads"],
 ];
 
-const newThreadId = () => `t_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+const newConversationId = () => `c_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
 const uid = () => crypto.randomUUID();
 
 export default function App() {
-  const [conversations, setConversations] = useState<Conversation[]>(loadConversations);
-  const [activeId, setActiveId] = useState<string>(
-    () => localStorage.getItem("activeId") || conversations[0]?.id || newThreadId(),
-  );
-  const active = conversations.find((c) => c.id === activeId);
-  const messages = active?.messages ?? [];
+  const [user, setUser] = useState<User | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [status, setStatus] = useState<ServerStatus>("checking");
+
+  const signOut = useCallback(() => {
+    setToken(null);
+    setUser(null);
+  }, []);
+
+  // Restore the session; an expired token sends the user back to sign-in.
+  useEffect(() => {
+    setUnauthorizedHandler(signOut);
+    const slow = setTimeout(() => setStatus((s) => (s === "checking" ? "waking" : s)), 2500);
+    checkHealth().then((ok) => setStatus(ok ? "online" : "offline"));
+    if (!getToken()) {
+      setAuthChecked(true);
+    } else {
+      me().then(setUser).catch(() => setToken(null)).finally(() => setAuthChecked(true));
+    }
+    return () => clearTimeout(slow);
+  }, [signOut]);
+
+  if (!authChecked) {
+    return (
+      <div className="auth">
+        <div className="typing"><span /><span /><span /></div>
+      </div>
+    );
+  }
+  if (!user) return <AuthScreen onSignedIn={setUser} serverStatus={status} />;
+  return <ChatApp user={user} status={status} onSignOut={signOut} />;
+}
+
+function ChatApp({ user, status, onSignOut }: { user: User; status: ServerStatus; onSignOut: () => void }) {
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [activeId, setActiveId] = useState<string>(newConversationId);
+  const [messagesById, setMessagesById] = useState<Record<string, Message[]>>({});
+  const [loadingChat, setLoadingChat] = useState(false);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<ServerStatus>("checking");
-  const [uploads, setUploads] = useState<Upload[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem("uploads") || "[]");
-    } catch {
-      return [];
-    }
-  });
+  const [uploads, setUploads] = useState<Upload[]>([]);
   const [lightbox, setLightbox] = useState<Figure | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => localStorage.setItem("activeId", activeId), [activeId]);
+  const messages = messagesById[activeId] ?? [];
+
+  const refreshConversations = useCallback(() => {
+    listConversations().then(setConversations).catch(() => {});
+  }, []);
+
+  // Load this account's chats and documents.
   useEffect(() => {
-    const saved = conversations.map((c) => ({ ...c, messages: c.messages.filter((m) => !m.pending) }));
-    localStorage.setItem("conversations", JSON.stringify(saved));
-    localStorage.removeItem("messages");
-  }, [conversations]);
-  useEffect(() => {
-    localStorage.setItem("uploads", JSON.stringify(uploads.filter((u) => u.state === "done")));
-  }, [uploads]);
+    refreshConversations();
+    listDocuments()
+      .then((docs) =>
+        setUploads(docs.map((d) => ({
+          id: uid(),
+          name: d.file_name,
+          state: d.status === "done" ? "done" : "error",
+          note: d.status === "done" ? `Indexed ${new Date(d.created_at).toLocaleDateString()}` : "Indexing failed",
+        }))),
+      )
+      .catch(() => {});
+  }, [refreshConversations]);
+
   useEffect(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), [messages, activeId]);
 
   // Image viewer: close with Esc, and with the phone's Back button.
@@ -123,27 +131,46 @@ export default function App() {
     };
   }, [lightbox]);
 
-  // Free-tier servers sleep; ping /health and tell the user if it's waking up.
-  useEffect(() => {
-    const slow = setTimeout(() => setStatus((s) => (s === "checking" ? "waking" : s)), 2500);
-    checkHealth().then((ok) => setStatus(ok ? "online" : "offline"));
-    return () => clearTimeout(slow);
-  }, []);
-
   function closeLightbox() {
     if (history.state?.lightbox) history.back(); // fires popstate, which closes it
     else setLightbox(null);
   }
 
-  // Updates target a specific conversation, so switching chats mid-answer is safe.
-  const updateConversation = (convId: string, patch: (c: Conversation) => Conversation) =>
-    setConversations((all) => all.map((c) => (c.id === convId ? patch(c) : c)));
-
   const updateMessage = (convId: string, id: string, patch: (m: Message) => Message) =>
-    updateConversation(convId, (c) => ({
-      ...c,
-      messages: c.messages.map((m) => (m.id === id ? patch(m) : m)),
+    setMessagesById((all) => ({
+      ...all,
+      [convId]: (all[convId] || []).map((m) => (m.id === id ? patch(m) : m)),
     }));
+
+  async function openChat(id: string) {
+    setActiveId(id);
+    setSidebarOpen(false);
+    if (messagesById[id]) return;
+    setLoadingChat(true);
+    try {
+      const loaded = await getMessages(id);
+      setMessagesById((all) => ({ ...all, [id]: loaded }));
+    } catch {
+      setMessagesById((all) => ({
+        ...all,
+        [id]: [{ id: uid(), role: "assistant", text: "Couldn't load this chat.", error: true }],
+      }));
+    } finally {
+      setLoadingChat(false);
+    }
+  }
+
+  function newChat() {
+    setActiveId(newConversationId()); // created on the server with its first message
+    setSidebarOpen(false);
+  }
+
+  async function removeChat(id: string) {
+    setConversations((all) => all.filter((c) => c.id !== id));
+    setMessagesById(({ [id]: _removed, ...rest }) => rest);
+    if (id === activeId) newChat();
+    await deleteConversation(id).catch(() => refreshConversations());
+  }
 
   async function send(text: string) {
     const question = text.trim();
@@ -153,19 +180,14 @@ export default function App() {
 
     const convId = activeId;
     const assistantId = uid();
-    const newMessages: Message[] = [
-      { id: uid(), role: "user", text: question },
-      { id: assistantId, role: "assistant", text: "", steps: [], pending: true },
-    ];
-    setConversations((all) => {
-      const existing = all.find((c) => c.id === convId);
-      if (existing) {
-        return all.map((c) =>
-          c.id === convId ? { ...c, messages: [...c.messages, ...newMessages], updatedAt: Date.now() } : c,
-        );
-      }
-      return [{ id: convId, title: titleFrom(newMessages), messages: newMessages, updatedAt: Date.now() }, ...all];
-    });
+    setMessagesById((all) => ({
+      ...all,
+      [convId]: [
+        ...(all[convId] || []),
+        { id: uid(), role: "user", text: question },
+        { id: assistantId, role: "assistant", text: "", steps: [], pending: true },
+      ],
+    }));
     const update = (patch: (m: Message) => Message) => updateMessage(convId, assistantId, patch);
 
     try {
@@ -175,13 +197,7 @@ export default function App() {
         } else if (event.type === "todos") {
           update((m) => ({ ...m, todos: event.todos }));
         } else if (event.type === "answer") {
-          update((m) => ({
-            ...m,
-            text: event.text,
-            figures: event.figures,
-            sources: event.sources,
-            pending: false,
-          }));
+          update((m) => ({ ...m, text: event.text, figures: event.figures, sources: event.sources, pending: false }));
         } else if (event.type === "error") {
           update((m) => ({ ...m, text: event.message, error: true, pending: false }));
         }
@@ -196,6 +212,7 @@ export default function App() {
     } finally {
       update((m) => (m.pending ? { ...m, pending: false, text: m.text || "No response." } : m));
       setBusy(false);
+      refreshConversations();
     }
   }
 
@@ -211,25 +228,9 @@ export default function App() {
     }
   }
 
-  function newChat() {
-    setActiveId(newThreadId()); // the conversation is created on its first message
-    setSidebarOpen(false);
-  }
-
-  function openChat(id: string) {
-    setActiveId(id);
-    setSidebarOpen(false);
-  }
-
-  function deleteChat(id: string) {
-    setConversations((all) => all.filter((c) => c.id !== id));
-    if (id === activeId) setActiveId(newThreadId());
-  }
-
-  const sortedConversations = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt);
-
   return (
     <div className="layout">
+      {sidebarOpen && <div className="scrim" onClick={() => setSidebarOpen(false)} />}
       <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
         <div className="brand">
           <span className="logo">🤖</span>
@@ -241,16 +242,16 @@ export default function App() {
 
         <button className="new-chat" onClick={newChat}>＋ New chat</button>
 
-        {sortedConversations.length > 0 && (
+        {conversations.length > 0 && (
           <section>
             <h2>Chats</h2>
             <ul className="chats">
-              {sortedConversations.map((c) => (
+              {conversations.map((c) => (
                 <li key={c.id} className={c.id === activeId ? "active" : ""}>
                   <button className="chat-title" onClick={() => openChat(c.id)} title={c.title}>
                     {c.title}
                   </button>
-                  <button className="chat-delete" onClick={() => deleteChat(c.id)} aria-label="Delete chat">
+                  <button className="chat-delete" onClick={() => removeChat(c.id)} aria-label="Delete chat">
                     ✕
                   </button>
                 </li>
@@ -261,7 +262,7 @@ export default function App() {
 
         <section>
           <h2>Your documents</h2>
-          <p className="hint">Private to this browser. Everyone can also ask about the demo docs.</p>
+          <p className="hint">Private to your account. Everyone can also ask about the demo docs.</p>
           <div
             className="dropzone"
             onClick={() => fileRef.current?.click()}
@@ -315,12 +316,18 @@ export default function App() {
           </ul>
         </section>
 
-        <footer className={`status ${status}`}>
-          <span className="dot" />
-          {status === "online" && "API online"}
-          {status === "checking" && "Connecting…"}
-          {status === "waking" && "Waking up server (free tier, ~1 min)…"}
-          {status === "offline" && `API unreachable (${API_URL})`}
+        <footer className="account">
+          <div className={`status ${status}`}>
+            <span className="dot" />
+            {status === "online" && "API online"}
+            {status === "checking" && "Connecting…"}
+            {status === "waking" && "Waking up server (free tier, ~1 min)…"}
+            {status === "offline" && `API unreachable (${API_URL})`}
+          </div>
+          <div className="account-row">
+            <span title={user.email}>{user.email}</span>
+            <button onClick={onSignOut}>Sign out</button>
+          </div>
         </footer>
       </aside>
 
@@ -331,7 +338,9 @@ export default function App() {
         </header>
 
         <div className="messages">
-          {messages.length === 0 && (
+          {loadingChat && <div className="typing"><span /><span /><span /></div>}
+
+          {!loadingChat && messages.length === 0 && (
             <div className="empty">
               <h2>What can I help you with?</h2>
               <p>

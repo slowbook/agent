@@ -223,3 +223,49 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   .lightbox figure { max-height: calc(100vh - 90px); overflow-y: auto; }
   .chat-delete { opacity: 1; }
 }
+
+/* Sign-in screen */
+.auth { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+.auth-card {
+  width: 100%; max-width: 400px; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 18px; padding: 28px; display: flex; flex-direction: column; gap: 6px;
+}
+.auth-card h2 { margin: 22px 0 0; font-size: 22px; }
+.auth-sub { color: var(--muted); font-size: 13.5px; margin: 4px 0 14px; line-height: 1.5; }
+.auth-card form { display: flex; flex-direction: column; gap: 12px; }
+.auth-card label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+.auth-card input {
+  background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
+  padding: 11px 13px; font: inherit; font-size: 14.5px; outline: none;
+}
+.auth-card input:focus { border-color: var(--accent); }
+.auth-card form button {
+  margin-top: 6px; border: none; border-radius: 10px; padding: 12px; color: #fff; font-weight: 600;
+  background: linear-gradient(135deg, var(--accent), #5a6cf0);
+}
+.auth-hint { color: var(--muted); font-size: 12px; margin-top: -6px; }
+.auth-error {
+  color: var(--danger); background: rgba(255, 123, 114, 0.08); border: 1px solid rgba(255, 123, 114, 0.3);
+  border-radius: 8px; padding: 9px 12px; font-size: 13px;
+}
+.auth-switch { text-align: center; color: var(--muted); font-size: 13.5px; margin: 16px 0 0; }
+.auth-switch button { background: none; border: none; color: var(--accent); padding: 0; font-weight: 600; }
+.auth-wake { color: var(--warn); font-size: 12.5px; text-align: center; margin: 12px 0 0; }
+
+/* Account footer */
+.account { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
+.account .status { margin-top: 0; }
+.account-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  border-top: 1px solid var(--border); padding-top: 12px; font-size: 12.5px;
+}
+.account-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-row button {
+  background: none; border: 1px solid var(--border); color: var(--muted); border-radius: 8px;
+  padding: 5px 10px; font-size: 12px; flex-shrink: 0;
+}
+.account-row button:hover { color: var(--text); border-color: var(--accent); }
+
+/* Mobile: tap outside the sidebar to close it */
+.scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); z-index: 35; }
+@media (min-width: 821px) { .scrim { display: none; } }

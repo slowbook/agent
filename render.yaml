@@ -20,6 +20,9 @@ services:
         sync: false
       - key: POSTGRES_DB_URI
         sync: false
+      # Signs login tokens; Render generates a random value once.
+      - key: JWT_SECRET
+        generateValue: true
       - key: GEMINI_VISION_MODEL
         value: gemini-3.1-flash-lite
       - key: PINECONE_NAMESPACE

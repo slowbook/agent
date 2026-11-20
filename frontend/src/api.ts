@@ -6,6 +6,20 @@ export type Figure = { id: string; page: number | null; kind: string; caption: s
 export type Source = { file: string; page: number | null };
 export type Todo = { content?: string; status?: string };
 export type Step = { tool: string; label: string; detail?: string | null };
+export type User = { id: string; email: string };
+export type ConversationSummary = { id: string; title: string; updated_at: string };
+export type DocumentInfo = { file_name: string; status: string; created_at: string };
+
+export type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  steps?: Step[];
+  todos?: Todo[];
+  figures?: Figure[];
+  sources?: Source[];
+  error?: boolean;
+};
 
 export type AgentEvent =
   | ({ type: "step" } & Step)
@@ -15,33 +29,70 @@ export type AgentEvent =
 
 export const figureUrl = (id: string) => `${API_URL}/figures/${id}`;
 
-async function errorMessage(res: Response): Promise<string> {
-  try {
-    const body = await res.json();
-    return body.detail || `Request failed (${res.status})`;
-  } catch {
-    return `Request failed (${res.status})`;
+// --- Session ---------------------------------------------------------------
+const TOKEN_KEY = "authToken";
+let onUnauthorized: () => void = () => {};
+
+export const getToken = () => localStorage.getItem(TOKEN_KEY);
+export const setToken = (token: string | null) =>
+  token ? localStorage.setItem(TOKEN_KEY, token) : localStorage.removeItem(TOKEN_KEY);
+export const setUnauthorizedHandler = (fn: () => void) => (onUnauthorized = fn);
+
+export class ApiError extends Error {
+  constructor(message: string, public status: number) {
+    super(message);
   }
 }
 
-/** Random ID per browser; scopes uploaded documents and chat threads to this visitor. */
-export function getUserId(): string {
-  let id = localStorage.getItem("userId");
-  if (!id) {
-    id = `u_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
-    localStorage.setItem("userId", id);
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const token = getToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(`${API_URL}${path}`, { ...init, headers });
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (typeof body.detail === "string") message = body.detail;
+      else if (Array.isArray(body.detail)) message = body.detail[0]?.msg || message;
+    } catch {
+      /* not JSON */
+    }
+    if (res.status === 401 && token) onUnauthorized();
+    throw new ApiError(message, res.status);
   }
-  return id;
+  return res;
+}
+
+const json = async <T,>(path: string, init?: RequestInit): Promise<T> => (await request(path, init)).json();
+const post = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+// --- Auth ------------------------------------------------------------------
+type AuthResponse = { token: string; user: User };
+export const signup = (email: string, password: string) => json<AuthResponse>("/auth/signup", post({ email, password }));
+export const login = (email: string, password: string) => json<AuthResponse>("/auth/login", post({ email, password }));
+export const me = () => json<User>("/auth/me");
+
+// --- Conversations and documents ------------------------------------------
+export const listConversations = () => json<ConversationSummary[]>("/conversations");
+export const getMessages = (id: string) => json<ChatMessage[]>(`/conversations/${id}/messages`);
+export const deleteConversation = (id: string) => request(`/conversations/${id}`, { method: "DELETE" });
+export const listDocuments = () => json<DocumentInfo[]>("/documents");
+
+export async function uploadDocument(file: File): Promise<string> {
+  const form = new FormData();
+  form.append("file", file);
+  return (await json<{ message: string }>("/upload", { method: "POST", body: form })).message;
 }
 
 /** POST /chat and yield Server-Sent Events as they arrive. */
-export async function* streamChat(message: string, threadId: string): AsyncGenerator<AgentEvent> {
-  const res = await fetch(`${API_URL}/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, thread_id: threadId, user_id: getUserId() }),
-  });
-  if (!res.ok || !res.body) throw new Error(await errorMessage(res));
+export async function* streamChat(message: string, conversationId: string): AsyncGenerator<AgentEvent> {
+  const res = await request("/chat", post({ message, conversation_id: conversationId }));
+  if (!res.body) throw new Error("No response stream.");
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -64,15 +115,6 @@ export async function* streamChat(message: string, threadId: string): AsyncGener
       if (data) yield JSON.parse(data) as AgentEvent;
     }
   }
-}
-
-export async function uploadDocument(file: File): Promise<string> {
-  const form = new FormData();
-  form.append("file", file);
-  form.append("user_id", getUserId());
-  const res = await fetch(`${API_URL}/upload`, { method: "POST", body: form });
-  if (!res.ok) throw new Error(await errorMessage(res));
-  return (await res.json()).message;
 }
 
 export async function checkHealth(timeoutMs = 90000): Promise<boolean> {
