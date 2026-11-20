@@ -45,6 +45,9 @@ CREATE TABLE IF NOT EXISTS user_documents (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS user_documents_user_idx ON user_documents (user_id, created_at DESC);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_guest BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS users_guest_idx ON users (created_at) WHERE is_guest
 """
 
 _pool: ConnectionPool | None = None
@@ -81,14 +84,42 @@ def _query(sql: str, params: tuple = (), *, one: bool = False):
 
 
 # --- Users -----------------------------------------------------------------
-def create_user(user_id: str, email: str, password_hash: str) -> bool:
+def create_user(user_id: str, email: str, password_hash: str, is_guest: bool = False) -> bool:
     row = _query(
-        "INSERT INTO users (id, email, password_hash) VALUES (%s, %s, %s) "
+        "INSERT INTO users (id, email, password_hash, is_guest) VALUES (%s, %s, %s, %s) "
         "ON CONFLICT (email) DO NOTHING RETURNING id",
-        (user_id, email, password_hash),
+        (user_id, email, password_hash, is_guest),
         one=True,
     )
     return row is not None
+
+
+def upgrade_guest(user_id: str, email: str, password_hash: str) -> bool:
+    """Turn a guest into a regular account. False if the email is taken."""
+    if get_user_by_email(email):
+        return False
+    row = _query(
+        "UPDATE users SET email = %s, password_hash = %s, is_guest = false "
+        "WHERE id = %s AND is_guest RETURNING id",
+        (email, password_hash, user_id),
+        one=True,
+    )
+    return row is not None
+
+
+def expired_guests(days: int) -> list[dict]:
+    """Guest accounts older than `days`, with their conversation IDs."""
+    return _query(
+        "SELECT u.id, COALESCE(array_agg(c.id) FILTER (WHERE c.id IS NOT NULL), '{}') AS conversations "
+        "FROM users u LEFT JOIN conversations c ON c.user_id = u.id "
+        "WHERE u.is_guest AND u.created_at < now() - make_interval(days => %s) "
+        "GROUP BY u.id LIMIT 200",
+        (days,),
+    )
+
+
+def delete_user(user_id: str) -> None:
+    _query("DELETE FROM users WHERE id = %s", (user_id,))  # cascades to chats and documents
 
 
 def get_user_by_email(email: str) -> dict | None:
@@ -96,7 +127,7 @@ def get_user_by_email(email: str) -> dict | None:
 
 
 def get_user(user_id: str) -> dict | None:
-    return _query("SELECT id, email FROM users WHERE id = %s", (user_id,), one=True)
+    return _query("SELECT id, email, is_guest FROM users WHERE id = %s", (user_id,), one=True)
 
 
 # --- Conversations ---------------------------------------------------------

@@ -99,19 +99,47 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
-def signup(email: str, password: str) -> dict:
+def _validate(email: str, password: str) -> str:
     email = normalize_email(email)
-    if not EMAIL.match(email):
+    if not EMAIL.match(email) or email.endswith(GUEST_DOMAIN):
         raise HTTPException(400, "Please enter a valid email address.")
     if len(password) < MIN_PASSWORD:
         raise HTTPException(400, f"Password must be at least {MIN_PASSWORD} characters.")
     if len(password) > 200:
         raise HTTPException(400, "Password is too long.")
+    return email
 
+
+def signup(email: str, password: str) -> dict:
+    email = _validate(email, password)
     user_id = f"u_{secrets.token_hex(12)}"  # also the owner tag for documents
     if not db.create_user(user_id, email, hash_password(password)):
         raise HTTPException(409, "An account with this email already exists. Please sign in.")
-    return {"token": create_token(user_id), "user": {"id": user_id, "email": email}}
+    return {"token": create_token(user_id), "user": {"id": user_id, "email": email, "is_guest": False}}
+
+
+# --- Guests ----------------------------------------------------------------
+GUEST_DOMAIN = "@guest.deepagent"
+GUEST_DAYS = 7
+
+
+def create_guest() -> dict:
+    """One-click private account for trying the demo; deleted after GUEST_DAYS."""
+    user_id = f"u_{secrets.token_hex(12)}"
+    email = f"guest-{user_id[2:10]}{GUEST_DOMAIN}"
+    # "!" is not a valid hash, so nobody can sign in to a guest with a password.
+    db.create_user(user_id, email, "!", is_guest=True)
+    return {"token": create_token(user_id), "user": {"id": user_id, "email": email, "is_guest": True}}
+
+
+def upgrade_guest(user: dict, email: str, password: str) -> dict:
+    """Keep a guest's chats and documents by giving the account a real login."""
+    if not user.get("is_guest"):
+        raise HTTPException(400, "This account is already registered.")
+    email = _validate(email, password)
+    if not db.upgrade_guest(user["id"], email, hash_password(password)):
+        raise HTTPException(409, "An account with this email already exists.")
+    return {"token": create_token(user["id"]), "user": {"id": user["id"], "email": email, "is_guest": False}}
 
 
 def login(email: str, password: str) -> dict:
@@ -120,4 +148,4 @@ def login(email: str, password: str) -> dict:
     valid = verify_password(password, user["password_hash"] if user else _DUMMY_HASH)
     if not user or not valid:
         raise HTTPException(401, "Incorrect email or password.")
-    return {"token": create_token(user["id"]), "user": {"id": user["id"], "email": user["email"]}}
+    return {"token": create_token(user["id"]), "user": {"id": user["id"], "email": user["email"], "is_guest": False}}

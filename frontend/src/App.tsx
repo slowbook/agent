@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import AuthScreen from "./AuthScreen";
+import Logo from "./Logo";
 import {
   API_URL,
   checkHealth,
@@ -14,6 +15,7 @@ import {
   me,
   setToken,
   setUnauthorizedHandler,
+  upgradeAccount,
   streamChat,
   uploadDocument,
   type ChatMessage,
@@ -41,6 +43,16 @@ const CAPABILITIES = [
   ["🤝", "Specialist subagents", "Weather, currency, holidays"],
   ["🐘", "Memory", "Postgres-backed conversation threads"],
 ];
+
+const STEP_ICONS: Record<string, string> = {
+  query_rag_pipeline: "🔎",
+  index_document_tool: "📥",
+  get_weather: "🌦️",
+  convert_currency: "💱",
+  get_public_holidays: "🗓️",
+  write_todos: "📝",
+  task: "🤝",
+};
 
 const newConversationId = () => `c_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
 const uid = () => crypto.randomUUID();
@@ -70,16 +82,25 @@ export default function App() {
 
   if (!authChecked) {
     return (
-      <div className="auth">
+      <div className="loading-screen">
+        <Logo size={52} />
         <div className="typing"><span /><span /><span /></div>
       </div>
     );
   }
   if (!user) return <AuthScreen onSignedIn={setUser} serverStatus={status} />;
-  return <ChatApp user={user} status={status} onSignOut={signOut} />;
+  return <ChatApp user={user} status={status} onSignOut={signOut} onUserChange={setUser} />;
 }
 
-function ChatApp({ user, status, onSignOut }: { user: User; status: ServerStatus; onSignOut: () => void }) {
+type ChatAppProps = {
+  user: User;
+  status: ServerStatus;
+  onSignOut: () => void;
+  onUserChange: (user: User) => void;
+};
+
+function ChatApp({ user, status, onSignOut, onUserChange }: ChatAppProps) {
+  const [showUpgrade, setShowUpgrade] = useState(false);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeId, setActiveId] = useState<string>(newConversationId);
   const [messagesById, setMessagesById] = useState<Record<string, Message[]>>({});
@@ -230,17 +251,26 @@ function ChatApp({ user, status, onSignOut }: { user: User; status: ServerStatus
 
   return (
     <div className="layout">
+      <div className="aurora" aria-hidden="true"><span /><span /><span /></div>
       {sidebarOpen && <div className="scrim" onClick={() => setSidebarOpen(false)} />}
-      <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
+      <aside className={`sidebar glass ${sidebarOpen ? "open" : ""}`}>
         <div className="brand">
-          <span className="logo">🤖</span>
+          <Logo size={38} />
           <div>
             <h1>Deep Agent</h1>
             <p>Multi-agent RAG assistant</p>
           </div>
         </div>
 
-        <button className="new-chat" onClick={newChat}>＋ New chat</button>
+        {user.is_guest && (
+          <div className="guest-banner">
+            <strong>Guest session</strong>
+            <span>Your chats are kept for 7 days.</span>
+            <button onClick={() => setShowUpgrade(true)}>Save them — create account</button>
+          </div>
+        )}
+
+        <button className="new-chat" onClick={newChat}><span>＋</span> New chat</button>
 
         {conversations.length > 0 && (
           <section>
@@ -325,7 +355,7 @@ function ChatApp({ user, status, onSignOut }: { user: User; status: ServerStatus
             {status === "offline" && `API unreachable (${API_URL})`}
           </div>
           <div className="account-row">
-            <span title={user.email}>{user.email}</span>
+            <span title={user.email}>{user.is_guest ? "Guest" : user.email}</span>
             <button onClick={onSignOut}>Sign out</button>
           </div>
         </footer>
@@ -342,7 +372,10 @@ function ChatApp({ user, status, onSignOut }: { user: User; status: ServerStatus
 
           {!loadingChat && messages.length === 0 && (
             <div className="empty">
-              <h2>What can I help you with?</h2>
+              <Logo size={56} />
+              <h2>
+                What can I <span className="gradient-text">help you with?</span>
+              </h2>
               <p>
                 An orchestrator agent plans each request and calls document search or specialist
                 subagents. Try an example, or upload your own PDF.
@@ -360,7 +393,7 @@ function ChatApp({ user, status, onSignOut }: { user: User; status: ServerStatus
 
           {messages.map((m) => (
             <div key={m.id} className={`message ${m.role}`}>
-              {m.role === "assistant" && <div className="avatar">🤖</div>}
+              {m.role === "assistant" && <div className="avatar"><Logo size={30} /></div>}
               <div className={`bubble ${m.error ? "error" : ""}`}>
                 {m.role === "assistant" && (m.steps?.length || 0) > 0 && (
                   <details className="steps" open={m.pending}>
@@ -370,6 +403,7 @@ function ChatApp({ user, status, onSignOut }: { user: User; status: ServerStatus
                     <ol>
                       {m.steps!.map((s, i) => (
                         <li key={i}>
+                          <span className="step-icon">{STEP_ICONS[s.tool] || "⚙️"}</span>
                           <span className="step-label">{s.label}</span>
                           {s.detail && <span className="step-detail">{s.detail}</span>}
                         </li>
@@ -445,6 +479,16 @@ function ChatApp({ user, status, onSignOut }: { user: User; status: ServerStatus
         </form>
       </main>
 
+      {showUpgrade && (
+        <UpgradeModal
+          onClose={() => setShowUpgrade(false)}
+          onUpgraded={(u) => {
+            onUserChange(u);
+            setShowUpgrade(false);
+          }}
+        />
+      )}
+
       {lightbox && (
         <div className="lightbox" onClick={closeLightbox}>
           <button className="lightbox-close" onClick={closeLightbox} aria-label="Close image">✕</button>
@@ -457,6 +501,48 @@ function ChatApp({ user, status, onSignOut }: { user: User; status: ServerStatus
           </figure>
         </div>
       )}
+    </div>
+  );
+}
+
+function UpgradeModal({ onClose, onUpgraded }: { onClose: () => void; onUpgraded: (user: User) => void }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    setBusy(true);
+    try {
+      const res = await upgradeAccount(email, password);
+      setToken(res.token);
+      onUpgraded(res.user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal glass" onClick={(e) => e.stopPropagation()}>
+        <button className="modal-close" onClick={onClose} aria-label="Close">✕</button>
+        <h2>Keep your chats</h2>
+        <p>Add an email and password. Your chats and documents stay with your account on every device.</p>
+        <form onSubmit={submit}>
+          <input type="email" required placeholder="you@example.com" autoComplete="email"
+            value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input type="password" required minLength={8} placeholder="Password (8+ characters)"
+            autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          {error && <div className="auth-error">{error}</div>}
+          <button type="submit" className="primary-btn" disabled={busy}>
+            {busy ? "Saving…" : "Create account"}
+          </button>
+        </form>
+      </div>
     </div>
   );
 }

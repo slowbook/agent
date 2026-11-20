@@ -3,10 +3,12 @@
 Public
   GET    /health                          liveness check (used by Render)
   POST   /auth/signup, /auth/login        email + password, returns a JWT
+  POST   /auth/guest                      one-click private guest account (7 days)
   GET    /figures/{image_id}              cropped PDF figure (IDs are unguessable hashes)
 
 Signed in (Authorization: Bearer <token>)
   GET    /auth/me
+  POST   /auth/upgrade                    turn a guest into a regular account
   POST   /chat                            run the agent; streams Server-Sent Events
   GET    /conversations                   list the user's chats
   GET    /conversations/{id}/messages     messages of one chat
@@ -19,6 +21,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 from collections import defaultdict
@@ -46,8 +49,8 @@ from pydantic import BaseModel, Field
 
 from api import auth, db
 from core.answer import build_answer, latest_turn
-from core.orchestrator import build_deep_agent
-from rag.service import get_rag_service, resolve_image
+from core.orchestrator import build_deep_agent, get_checkpointer
+from rag.service import NAMESPACE, get_rag_service, resolve_image
 
 logger = logging.getLogger("api")
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -72,10 +75,45 @@ STEP_LABELS = {
 state = {}
 
 
+_last_cleanup = 0.0
+
+
+def cleanup_guests() -> None:
+    """Delete expired guest accounts with their chats, memory and documents."""
+    global _last_cleanup
+    if time.time() - _last_cleanup < 3600:
+        return
+    _last_cleanup = time.time()
+    try:
+        expired = db.expired_guests(auth.GUEST_DAYS)
+        if not expired:
+            return
+        rag = get_rag_service()
+        checkpointer = get_checkpointer()
+        for guest in expired:
+            uid = guest["id"]
+            for index in filter(None, (rag.dense, rag.sparse)):
+                try:
+                    index.delete(filter={"owner": uid}, namespace=NAMESPACE)
+                except Exception:
+                    logger.warning("Could not delete Pinecone records for %s", uid)
+            for conversation_id in guest["conversations"]:
+                try:
+                    checkpointer.delete_thread(f"{uid}:{conversation_id}")
+                except Exception:
+                    logger.warning("Could not delete agent memory for %s", conversation_id)
+            shutil.rmtree(UPLOAD_DIR / uid, ignore_errors=True)
+            db.delete_user(uid)
+        logger.info("Removed %d expired guest accounts", len(expired))
+    except Exception:
+        logger.exception("Guest cleanup failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init()
     state["agent"] = await build_deep_agent()
+    threading.Thread(target=cleanup_guests, daemon=True).start()
     yield
 
 
@@ -141,6 +179,13 @@ def login(body: Credentials, request: Request):
     return auth.login(body.email, body.password)
 
 
+@app.post("/auth/guest")
+def guest(request: Request):
+    _limit(_client_ip(request), "guest", 10, 86400, "Too many demo sessions from this network today.")
+    threading.Thread(target=cleanup_guests, daemon=True).start()
+    return auth.create_guest()
+
+
 @app.get("/figures/{image_id}")
 def figure(image_id: str):
     record = resolve_image(image_id)
@@ -153,6 +198,11 @@ def figure(image_id: str):
 @app.get("/auth/me")
 def me(user: dict = Depends(auth.current_user)):
     return user
+
+
+@app.post("/auth/upgrade")
+def upgrade(body: Credentials, user: dict = Depends(auth.current_user)):
+    return auth.upgrade_guest(user, body.email, body.password)
 
 
 class ChatRequest(BaseModel):

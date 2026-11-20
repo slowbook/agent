@@ -6,7 +6,7 @@ export type Figure = { id: string; page: number | null; kind: string; caption: s
 export type Source = { file: string; page: number | null };
 export type Todo = { content?: string; status?: string };
 export type Step = { tool: string; label: string; detail?: string | null };
-export type User = { id: string; email: string };
+export type User = { id: string; email: string; is_guest?: boolean };
 export type ConversationSummary = { id: string; title: string; updated_at: string };
 export type DocumentInfo = { file_name: string; status: string; created_at: string };
 
@@ -76,6 +76,9 @@ type AuthResponse = { token: string; user: User };
 export const signup = (email: string, password: string) => json<AuthResponse>("/auth/signup", post({ email, password }));
 export const login = (email: string, password: string) => json<AuthResponse>("/auth/login", post({ email, password }));
 export const me = () => json<User>("/auth/me");
+export const guestLogin = () => json<AuthResponse>("/auth/guest", { method: "POST" });
+export const upgradeAccount = (email: string, password: string) =>
+  json<AuthResponse>("/auth/upgrade", post({ email, password }));
 
 // --- Conversations and documents ------------------------------------------
 export const listConversations = () => json<ConversationSummary[]>("/conversations");
