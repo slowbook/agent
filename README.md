@@ -35,7 +35,7 @@ Upload ──▶ PyMuPDF text per page ──▶ chunks ──▶ Pinecone
 ## Tech stack
 
 Python · FastAPI · LangGraph · DeepAgents · LangChain · LiteLLM · Pinecone · Mistral · Gemini ·
-PyMuPDF · PostgreSQL (Neon) · React · TypeScript · Vite · Render
+PyMuPDF · PostgreSQL (Neon) · React · TypeScript · Vite · Docker · Render
 
 ## Run locally
 
@@ -52,6 +52,13 @@ npm install
 npm run dev                                           # http://localhost:5173
 ```
 
+Or run the backend in Docker:
+
+```bash
+docker build -t deep-agent-api .
+docker run --env-file .env -p 8000:8000 deep-agent-api
+```
+
 `langgraph dev` opens the graph in LangGraph Studio. Without `POSTGRES_DB_URI` the app falls
 back to in-memory chat memory.
 
@@ -62,7 +69,7 @@ page). `python test_docs/check_rag.py` indexes it and runs one question per page
 
 1. Push to GitHub, then in Render choose **New → Blueprint** and select the repo.
 2. Render reads `render.yaml` and creates two services:
-   - `deep-agent-api` — FastAPI (free web service; sleeps after 15 min idle).
+   - `deep-agent-api` — FastAPI in Docker (free web service; sleeps after 15 min idle).
    - `deep-agent-ui` — React static site (free, always on).
 3. Enter the secret env vars when prompted (Gemini, Groq, OpenRouter, Mistral, Pinecone, Postgres).
 4. If the API URL differs from `https://deep-agent-api.onrender.com`, update `VITE_API_URL` on
@@ -72,3 +79,18 @@ page). `python test_docs/check_rag.py` indexes it and runs one question per page
 
 See `.env.example`. Notable limits: `MAX_PDF_PAGES` (30), `MAX_VISION_PAGES` (10),
 `MAX_MESSAGES_PER_DAY` (40 per IP), `MAX_UPLOADS_PER_DAY` (5 per IP), `MAX_UPLOAD_MB` (10).
+
+## Keeping the demo awake (optional)
+
+Free Render services sleep after 15 minutes idle; the first request then takes about a minute.
+A free uptime monitor (e.g. UptimeRobot or cron-job.org) pinging
+`https://deep-agent-api.onrender.com/health` every 10 minutes avoids cold starts.
+
+## Updating dependencies
+
+Edit `requirements.txt`, install locally, then regenerate the Linux lockfile used by Docker:
+
+```bash
+pip freeze > constraints.txt
+uv pip compile requirements.txt -c constraints.txt --python-platform x86_64-manylinux_2_28   --python-version 3.13 --only-binary :all: -o requirements.lock --no-header
+```

@@ -1,0 +1,23 @@
+# Secrets and local environments
+.env
+.venv/
+venv/
+
+# Frontend is deployed separately
+frontend/
+
+# Runtime data and caches
+uploads/
+extracted_images/
+backend-test/
+chroma_db/
+.langgraph_api/
+__pycache__/
+*.pyc
+
+# Repo and dev-only files
+.git/
+.gitignore
+test_docs/
+*.md
+render.yaml
