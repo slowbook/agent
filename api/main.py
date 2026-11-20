@@ -30,7 +30,7 @@ for _key in (
     if _key in os.environ:
         os.environ[_key] = os.environ[_key].strip().strip("'\"").strip()
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from langchain_core.messages import AIMessage
@@ -49,6 +49,7 @@ MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
 MAX_MESSAGES_PER_DAY = int(os.getenv("MAX_MESSAGES_PER_DAY", "40"))
 MAX_UPLOADS_PER_DAY = int(os.getenv("MAX_UPLOADS_PER_DAY", "5"))
 THREAD_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+USER_ID = THREAD_ID  # same format: random ID generated per browser
 
 STEP_LABELS = {
     "query_rag_pipeline": "Searching documents",
@@ -117,16 +118,18 @@ def health():
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     thread_id: str
+    user_id: str
 
 
 def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def _run_agent(message: str, thread_id: str):
+def _run_agent(message: str, thread_id: str, user_id: str):
     """Sync generator: stream agent steps, then the final answer, as SSE."""
     agent = state["agent"]
-    config = {"configurable": {"thread_id": thread_id}}
+    # user_id scopes document search to shared demo docs + this user's uploads.
+    config = {"configurable": {"thread_id": thread_id, "user_id": user_id}}
 
     try:
         for update in agent.stream(
@@ -160,11 +163,13 @@ def _run_agent(message: str, thread_id: str):
 
 @app.post("/chat")
 def chat(body: ChatRequest, request: Request):
-    if not THREAD_ID.match(body.thread_id):
-        raise HTTPException(400, "Invalid thread_id.")
+    if not THREAD_ID.match(body.thread_id) or not USER_ID.match(body.user_id):
+        raise HTTPException(400, "Invalid thread_id or user_id.")
+    # Namespace threads by user so one visitor can't resume another's thread.
+    thread_id = f"{body.user_id}:{body.thread_id}"
     _check_quota(request, "messages", MAX_MESSAGES_PER_DAY)
     return StreamingResponse(
-        _run_agent(body.message.strip(), body.thread_id),
+        _run_agent(body.message.strip(), thread_id, body.user_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -174,7 +179,9 @@ _index_lock = threading.Lock()
 
 
 @app.post("/upload")
-def upload(request: Request, file: UploadFile = File(...)):
+def upload(request: Request, file: UploadFile = File(...), user_id: str = Form(...)):
+    if not USER_ID.match(user_id):
+        raise HTTPException(400, "Invalid user_id.")
     name = Path(file.filename or "").name
     suffix = Path(name).suffix.lower()
     if suffix not in ALLOWED_SUFFIXES:
@@ -190,11 +197,12 @@ def upload(request: Request, file: UploadFile = File(...)):
     if not _index_lock.acquire(blocking=False):
         raise HTTPException(429, "Another document is being indexed. Try again in a minute.")
     try:
-        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        user_dir = UPLOAD_DIR / user_id
+        user_dir.mkdir(parents=True, exist_ok=True)
         safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
-        path = UPLOAD_DIR / safe_name
+        path = user_dir / safe_name
         path.write_bytes(data)
-        result = get_rag_service().index_file(str(path))
+        result = get_rag_service().index_file(str(path), owner=user_id)
     finally:
         _index_lock.release()
 

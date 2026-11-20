@@ -27,6 +27,34 @@ type Message = {
 
 type ServerStatus = "checking" | "waking" | "online" | "offline";
 
+type Conversation = { id: string; title: string; messages: Message[]; updatedAt: number };
+type Upload = { id: string; name: string; state: "indexing" | "done" | "error"; note: string };
+
+function loadConversations(): Conversation[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem("conversations") || "null");
+    if (Array.isArray(saved)) return saved;
+    // Migrate the single chat saved by the previous version.
+    const oldMessages = JSON.parse(localStorage.getItem("messages") || "[]");
+    if (oldMessages.length) {
+      return [{
+        id: localStorage.getItem("threadId") || newThreadId(),
+        title: titleFrom(oldMessages),
+        messages: oldMessages,
+        updatedAt: Date.now(),
+      }];
+    }
+  } catch {
+    /* ignore corrupt storage */
+  }
+  return [];
+}
+
+function titleFrom(messages: Message[]): string {
+  const first = messages.find((m) => m.role === "user")?.text || "New chat";
+  return first.length > 40 ? `${first.slice(0, 40)}…` : first;
+}
+
 const EXAMPLES = [
   { icon: "📊", text: "How many units were shipped in Q4?" },
   { icon: "🧠", text: "What is the Transformer architecture? Show the diagram." },
@@ -47,28 +75,53 @@ const newThreadId = () => `t_${crypto.randomUUID().replace(/-/g, "").slice(0, 24
 const uid = () => crypto.randomUUID();
 
 export default function App() {
-  const [threadId, setThreadId] = useState(() => localStorage.getItem("threadId") || newThreadId());
-  const [messages, setMessages] = useState<Message[]>(() => {
+  const [conversations, setConversations] = useState<Conversation[]>(loadConversations);
+  const [activeId, setActiveId] = useState<string>(
+    () => localStorage.getItem("activeId") || conversations[0]?.id || newThreadId(),
+  );
+  const active = conversations.find((c) => c.id === activeId);
+  const messages = active?.messages ?? [];
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<ServerStatus>("checking");
+  const [uploads, setUploads] = useState<Upload[]>(() => {
     try {
-      return JSON.parse(localStorage.getItem("messages") || "[]");
+      return JSON.parse(localStorage.getItem("uploads") || "[]");
     } catch {
       return [];
     }
   });
-  const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<ServerStatus>("checking");
-  const [uploads, setUploads] = useState<{ name: string; state: "indexing" | "done" | "error"; note: string }[]>([]);
   const [lightbox, setLightbox] = useState<Figure | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => localStorage.setItem("threadId", threadId), [threadId]);
+  useEffect(() => localStorage.setItem("activeId", activeId), [activeId]);
   useEffect(() => {
-    localStorage.setItem("messages", JSON.stringify(messages.filter((m) => !m.pending)));
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    const saved = conversations.map((c) => ({ ...c, messages: c.messages.filter((m) => !m.pending) }));
+    localStorage.setItem("conversations", JSON.stringify(saved));
+    localStorage.removeItem("messages");
+  }, [conversations]);
+  useEffect(() => {
+    localStorage.setItem("uploads", JSON.stringify(uploads.filter((u) => u.state === "done")));
+  }, [uploads]);
+  useEffect(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), [messages, activeId]);
+
+  // Image viewer: close with Esc, and with the phone's Back button.
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeLightbox();
+    };
+    const onPop = () => setLightbox(null);
+    history.pushState({ lightbox: true }, "");
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("popstate", onPop);
+    };
+  }, [lightbox]);
 
   // Free-tier servers sleep; ping /health and tell the user if it's waking up.
   useEffect(() => {
@@ -77,8 +130,20 @@ export default function App() {
     return () => clearTimeout(slow);
   }, []);
 
-  const updateMessage = (id: string, patch: (m: Message) => Message) =>
-    setMessages((all) => all.map((m) => (m.id === id ? patch(m) : m)));
+  function closeLightbox() {
+    if (history.state?.lightbox) history.back(); // fires popstate, which closes it
+    else setLightbox(null);
+  }
+
+  // Updates target a specific conversation, so switching chats mid-answer is safe.
+  const updateConversation = (convId: string, patch: (c: Conversation) => Conversation) =>
+    setConversations((all) => all.map((c) => (c.id === convId ? patch(c) : c)));
+
+  const updateMessage = (convId: string, id: string, patch: (m: Message) => Message) =>
+    updateConversation(convId, (c) => ({
+      ...c,
+      messages: c.messages.map((m) => (m.id === id ? patch(m) : m)),
+    }));
 
   async function send(text: string) {
     const question = text.trim();
@@ -86,21 +151,31 @@ export default function App() {
     setInput("");
     setBusy(true);
 
+    const convId = activeId;
     const assistantId = uid();
-    setMessages((all) => [
-      ...all,
+    const newMessages: Message[] = [
       { id: uid(), role: "user", text: question },
       { id: assistantId, role: "assistant", text: "", steps: [], pending: true },
-    ]);
+    ];
+    setConversations((all) => {
+      const existing = all.find((c) => c.id === convId);
+      if (existing) {
+        return all.map((c) =>
+          c.id === convId ? { ...c, messages: [...c.messages, ...newMessages], updatedAt: Date.now() } : c,
+        );
+      }
+      return [{ id: convId, title: titleFrom(newMessages), messages: newMessages, updatedAt: Date.now() }, ...all];
+    });
+    const update = (patch: (m: Message) => Message) => updateMessage(convId, assistantId, patch);
 
     try {
-      for await (const event of streamChat(question, threadId)) {
+      for await (const event of streamChat(question, convId)) {
         if (event.type === "step") {
-          updateMessage(assistantId, (m) => ({ ...m, steps: [...(m.steps || []), event] }));
+          update((m) => ({ ...m, steps: [...(m.steps || []), event] }));
         } else if (event.type === "todos") {
-          updateMessage(assistantId, (m) => ({ ...m, todos: event.todos }));
+          update((m) => ({ ...m, todos: event.todos }));
         } else if (event.type === "answer") {
-          updateMessage(assistantId, (m) => ({
+          update((m) => ({
             ...m,
             text: event.text,
             figures: event.figures,
@@ -108,26 +183,27 @@ export default function App() {
             pending: false,
           }));
         } else if (event.type === "error") {
-          updateMessage(assistantId, (m) => ({ ...m, text: event.message, error: true, pending: false }));
+          update((m) => ({ ...m, text: event.message, error: true, pending: false }));
         }
       }
     } catch (err) {
-      updateMessage(assistantId, (m) => ({
+      update((m) => ({
         ...m,
         text: err instanceof Error ? err.message : "Something went wrong.",
         error: true,
         pending: false,
       }));
     } finally {
-      updateMessage(assistantId, (m) => (m.pending ? { ...m, pending: false, text: m.text || "No response." } : m));
+      update((m) => (m.pending ? { ...m, pending: false, text: m.text || "No response." } : m));
       setBusy(false);
     }
   }
 
   async function onUpload(file: File) {
-    setUploads((u) => [{ name: file.name, state: "indexing", note: "Reading pages and figures…" }, ...u]);
+    const id = uid();
+    setUploads((u) => [{ id, name: file.name, state: "indexing", note: "Reading pages and figures…" }, ...u]);
     const set = (state: "done" | "error", note: string) =>
-      setUploads((u) => u.map((x) => (x.name === file.name && x.state === "indexing" ? { ...x, state, note } : x)));
+      setUploads((u) => u.map((x) => (x.id === id ? { ...x, state, note } : x)));
     try {
       set("done", await uploadDocument(file));
     } catch (err) {
@@ -135,10 +211,22 @@ export default function App() {
     }
   }
 
-  function resetChat() {
-    setMessages([]);
-    setThreadId(newThreadId());
+  function newChat() {
+    setActiveId(newThreadId()); // the conversation is created on its first message
+    setSidebarOpen(false);
   }
+
+  function openChat(id: string) {
+    setActiveId(id);
+    setSidebarOpen(false);
+  }
+
+  function deleteChat(id: string) {
+    setConversations((all) => all.filter((c) => c.id !== id));
+    if (id === activeId) setActiveId(newThreadId());
+  }
+
+  const sortedConversations = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt);
 
   return (
     <div className="layout">
@@ -151,10 +239,29 @@ export default function App() {
           </div>
         </div>
 
-        <button className="new-chat" onClick={resetChat}>＋ New chat</button>
+        <button className="new-chat" onClick={newChat}>＋ New chat</button>
+
+        {sortedConversations.length > 0 && (
+          <section>
+            <h2>Chats</h2>
+            <ul className="chats">
+              {sortedConversations.map((c) => (
+                <li key={c.id} className={c.id === activeId ? "active" : ""}>
+                  <button className="chat-title" onClick={() => openChat(c.id)} title={c.title}>
+                    {c.title}
+                  </button>
+                  <button className="chat-delete" onClick={() => deleteChat(c.id)} aria-label="Delete chat">
+                    ✕
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         <section>
-          <h2>Knowledge base</h2>
+          <h2>Your documents</h2>
+          <p className="hint">Private to this browser. Everyone can also ask about the demo docs.</p>
           <div
             className="dropzone"
             onClick={() => fileRef.current?.click()}
@@ -181,8 +288,8 @@ export default function App() {
             }}
           />
           <ul className="uploads">
-            {uploads.map((u, i) => (
-              <li key={i} className={u.state}>
+            {uploads.map((u) => (
+              <li key={u.id} className={u.state}>
                 <span className="dot" />
                 <div>
                   <strong>{u.name}</strong>
@@ -330,7 +437,8 @@ export default function App() {
       </main>
 
       {lightbox && (
-        <div className="lightbox" onClick={() => setLightbox(null)}>
+        <div className="lightbox" onClick={closeLightbox}>
+          <button className="lightbox-close" onClick={closeLightbox} aria-label="Close image">✕</button>
           <figure onClick={(e) => e.stopPropagation()}>
             <img src={figureUrl(lightbox.id)} alt={lightbox.caption} />
             <figcaption>

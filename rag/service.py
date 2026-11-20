@@ -45,6 +45,8 @@ PINECONE_REGION = os.getenv("PINECONE_REGION", "us-east-1")
 USE_SPARSE = os.getenv("PINECONE_USE_SPARSE", "true").lower() == "true"
 
 EMBED_DIM = 1024  # mistral-embed output size
+DEMO_OWNER = "demo"  # shared documents every visitor can search
+OWNER_PATTERN = r"[A-Za-z0-9_-]{8,64}"
 SPARSE_MODEL = "pinecone-sparse-english-v0"
 TOP_K = 5
 RRF_K = 60
@@ -144,10 +146,12 @@ class RAGService:
         except Exception:
             return False
 
-    def _upsert(self, document_id: str, docs: list[Document]) -> int:
+    def _upsert(self, document_id: str, docs: list[Document], owner: str) -> int:
         docs = [d for d in docs if d.page_content.strip()]
         if not docs:
             return 0
+        for doc in docs:
+            doc.metadata["owner"] = owner
 
         ids = [f"{document_id}-{i}" for i in range(len(docs))]
         texts = [d.page_content for d in docs]
@@ -413,40 +417,54 @@ class RAGService:
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
-    def index_file(self, file_path: str) -> str:
+    def index_file(self, file_path: str, owner: str = DEMO_OWNER) -> str:
+        """Index a file. Documents are private to `owner`; DEMO_OWNER is shared."""
         try:
+            if owner != DEMO_OWNER and not re.fullmatch(OWNER_PATTERN, owner):
+                raise ValueError("Invalid owner id.")
             path = self._resolve_file(file_path)
-            document_id = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+            # Mix the owner into the ID so two users uploading the same file
+            # get separate records (and separate figure IDs).
+            salt = b"" if owner == DEMO_OWNER else owner.encode() + b":"
+            document_id = hashlib.sha256(salt + path.read_bytes()).hexdigest()[:16]
 
             if self._already_indexed(document_id):
                 return f"{path.name} is already indexed."
 
             if path.suffix.lower() == ".pdf":
                 docs, figures = self._process_pdf(path, document_id)
-                count = self._upsert(document_id, docs)
+                count = self._upsert(document_id, docs, owner)
                 return (
                     f"Indexed {count} chunks from {path.name} "
                     f"({len(figures)} figures/tables)."
                 )
 
-            count = self._upsert(document_id, self._load_plain(path))
+            count = self._upsert(document_id, self._load_plain(path), owner)
             return f"Indexed {count} chunks from {path.name}."
 
         except Exception as exc:
             logger.exception("Indexing failed")
             return f"Indexing failed: {exc}"
 
-    def _dense_search(self, question: str) -> list[tuple[str, dict]]:
+    @staticmethod
+    def _owner_filter(owner: str | None) -> dict:
+        owners = [DEMO_OWNER]
+        if owner and owner != DEMO_OWNER and re.fullmatch(OWNER_PATTERN, owner):
+            owners.append(owner)
+        return {"owner": {"$in": owners}}
+
+    def _dense_search(self, question: str, owner: str | None) -> list[tuple[str, dict]]:
         vector = self.embeddings.embed_query(question)
         res = self.dense.query(
             vector=vector,
             top_k=TOP_K,
             namespace=NAMESPACE,
+            filter=self._owner_filter(owner),
             include_metadata=True,
         )
         return [(m.id, dict(m.metadata or {})) for m in res.matches]
 
-    def _sparse_search(self, question: str) -> list[tuple[str, dict]]:
+    def _sparse_search(self, question: str, owner: str | None) -> list[tuple[str, dict]]:
         if self.sparse is None:
             return []
         try:
@@ -454,6 +472,7 @@ class RAGService:
                 namespace=NAMESPACE,
                 top_k=TOP_K,
                 inputs={"text": question},
+                filter=self._owner_filter(owner),
             )
         except Exception:
             logger.exception("Sparse search failed; using dense results only")
@@ -465,11 +484,12 @@ class RAGService:
             hits.append((hit.id, fields))
         return hits
 
-    def retrieve(self, question: str) -> str:
+    def retrieve(self, question: str, owner: str | None = None) -> str:
+        """Search shared demo documents plus documents uploaded by `owner`."""
         # Reciprocal Rank Fusion of dense + sparse rankings.
         scores: dict[str, float] = {}
         records: dict[str, dict] = {}
-        for ranking in (self._dense_search(question), self._sparse_search(question)):
+        for ranking in (self._dense_search(question, owner), self._sparse_search(question, owner)):
             for rank, (doc_id, meta) in enumerate(ranking):
                 scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (RRF_K + rank + 1)
                 records.setdefault(doc_id, meta)

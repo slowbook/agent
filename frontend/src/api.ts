@@ -24,12 +24,22 @@ async function errorMessage(res: Response): Promise<string> {
   }
 }
 
+/** Random ID per browser; scopes uploaded documents and chat threads to this visitor. */
+export function getUserId(): string {
+  let id = localStorage.getItem("userId");
+  if (!id) {
+    id = `u_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+    localStorage.setItem("userId", id);
+  }
+  return id;
+}
+
 /** POST /chat and yield Server-Sent Events as they arrive. */
 export async function* streamChat(message: string, threadId: string): AsyncGenerator<AgentEvent> {
   const res = await fetch(`${API_URL}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, thread_id: threadId }),
+    body: JSON.stringify({ message, thread_id: threadId, user_id: getUserId() }),
   });
   if (!res.ok || !res.body) throw new Error(await errorMessage(res));
 
@@ -59,6 +69,7 @@ export async function* streamChat(message: string, threadId: string): AsyncGener
 export async function uploadDocument(file: File): Promise<string> {
   const form = new FormData();
   form.append("file", file);
+  form.append("user_id", getUserId());
   const res = await fetch(`${API_URL}/upload`, { method: "POST", body: form });
   if (!res.ok) throw new Error(await errorMessage(res));
   return (await res.json()).message;

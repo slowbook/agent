@@ -77,6 +77,7 @@
 #     print("index_doc_called")
 #     return rag_service.index_file(file_path)
 import base64
+import logging
 import mimetypes
 import re
 from pathlib import Path
@@ -85,12 +86,14 @@ from typing import Optional
 import httpx
 from dotenv import load_dotenv
 from langchain_core.tools import tool
+from langgraph.config import get_config
 
 from rag.service import get_rag_service, resolve_image
 
 load_dotenv()
 
 HTTP_TIMEOUT = 15.0
+logger = logging.getLogger(__name__)
 
 OPEN_METEO_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
@@ -115,12 +118,27 @@ WEATHER_CODES = {
 }
 
 
-def _get_json(url: str, params: Optional[dict] = None):
-    """GET a URL and return parsed JSON, raising on HTTP errors."""
-    with httpx.Client(timeout=HTTP_TIMEOUT) as client:
-        response = client.get(url, params=params)
-        response.raise_for_status()
-        return response.json()
+HTTP_HEADERS = {
+    # Some free APIs reject requests without a normal User-Agent.
+    "User-Agent": "Mozilla/5.0 (compatible; DeepAgentDemo/1.0)",
+    "Accept": "application/json",
+}
+
+
+def _get_json(url: str, params: Optional[dict] = None, retries: int = 1):
+    """GET a URL and return parsed JSON, retrying once on network/5xx errors."""
+    for attempt in range(retries + 1):
+        try:
+            with httpx.Client(timeout=HTTP_TIMEOUT, headers=HTTP_HEADERS, follow_redirects=True) as client:
+                response = client.get(url, params=params)
+                response.raise_for_status()
+                return response.json()
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code < 500 or attempt == retries:
+                raise
+        except httpx.RequestError:
+            if attempt == retries:
+                raise
 
 
 def _http_error(e: httpx.HTTPStatusError) -> str:
@@ -135,10 +153,18 @@ def _http_error(e: httpx.HTTPStatusError) -> str:
 # 1. RAG
 # ---------------------------------------------------------------------------
 
+def _current_user() -> Optional[str]:
+    """Visitor ID passed by the API in config['configurable']['user_id']."""
+    try:
+        return get_config().get("configurable", {}).get("user_id")
+    except RuntimeError:  # called outside a graph run
+        return None
+
+
 @tool
 def query_rag_pipeline(query: str) -> list[dict]:
     """Search indexed documents and return text with associated figures."""
-    context = get_rag_service().retrieve(query)
+    context = get_rag_service().retrieve(query, owner=_current_user())
     blocks = [{"type": "text", "text": context}]
 
     image_ids = list(dict.fromkeys(
@@ -165,6 +191,9 @@ def query_rag_pipeline(query: str) -> list[dict]:
 def index_document_tool(file_path: str) -> str:
     """Indexes a local file (from uploads/ or root) into the vector database."""
     print("index_doc_called")
+    user = _current_user()
+    if user:
+        return get_rag_service().index_file(file_path, owner=user)
     return get_rag_service().index_file(file_path)
 
 
@@ -319,31 +348,72 @@ def _filter_by_month(items: list, key: str, month: Optional[int]) -> list:
     return [i for i in items if int(i.get(key, "0000-00")[5:7]) == int(month)]
 
 
+NAGER_URL = "https://date.nager.at/api/v3/PublicHolidays"
+
+# Common country names the LLM may pass instead of ISO codes.
+COUNTRY_CODES = {
+    "india": "in", "united states": "us", "usa": "us", "us": "us", "america": "us",
+    "united kingdom": "gb", "uk": "gb", "britain": "gb", "england": "gb",
+    "germany": "de", "france": "fr", "japan": "jp", "china": "cn", "canada": "ca",
+    "australia": "au", "brazil": "br", "spain": "es", "italy": "it", "mexico": "mx",
+    "netherlands": "nl", "singapore": "sg", "south africa": "za", "russia": "ru",
+    "uae": "ae", "united arab emirates": "ae", "pakistan": "pk", "bangladesh": "bd",
+    "nepal": "np", "sri lanka": "lk", "ireland": "ie", "new zealand": "nz",
+}
+
+
+def _country_code(value: str) -> str:
+    v = value.strip().lower().replace(".", "")
+    return COUNTRY_CODES.get(v, v)
+
+
 @tool
 def get_public_holidays(country_code: str, month: Optional[int] = None) -> dict:
     """Get public holidays for a country (2026 data).
 
     Args:
-        country_code: 2-letter ISO country code, e.g. "in", "us", "gb".
+        country_code: 2-letter ISO country code, e.g. "in", "us", "gb"
+            (common country names like "India" also work).
         month: Optional month number 1-12 to filter results.
     """
-    print("holidays_called")
-    cc = country_code.strip().lower()
+    cc = _country_code(country_code)
+    errors = []
+
+    # Primary: caldays (good coverage incl. India). Fallback: Nager.Date.
     try:
         data = _get_json(f"{CALDAYS_URL}/holidays/{cc}")
+        holidays = _filter_by_month(data.get("holidays", []), "date", month)
+        return {
+            "country": data.get("country", cc.upper()),
+            "year": data.get("year"),
+            "count": len(holidays),
+            "holidays": holidays,
+            "source": "caldays.com (CC BY 4.0)",
+        }
     except httpx.HTTPStatusError as e:
-        return {"error": f"Calendar API failed: {_http_error(e)}"}
+        errors.append(f"caldays {_http_error(e)}")
     except Exception as e:
-        return {"error": f"Calendar API failed: {e}"}
+        errors.append(f"caldays {type(e).__name__}: {e}")
 
-    holidays = _filter_by_month(data.get("holidays", []), "date", month)
-    return {
-        "country": data.get("country", cc.upper()),
-        "year": data.get("year"),
-        "count": len(holidays),
-        "holidays": holidays,
-        "source": "caldays.com (CC BY 4.0)",
-    }
+    try:
+        with httpx.Client(timeout=HTTP_TIMEOUT, headers=HTTP_HEADERS) as client:
+            response = client.get(f"{NAGER_URL}/2026/{cc.upper()}")
+        if response.status_code == 200 and response.content:
+            rows = [{"date": h["date"], "name": h["name"]} for h in response.json()]
+            holidays = _filter_by_month(rows, "date", month)
+            return {
+                "country": cc.upper(),
+                "year": 2026,
+                "count": len(holidays),
+                "holidays": holidays,
+                "source": "date.nager.at",
+            }
+        errors.append(f"nager HTTP {response.status_code} (no data)")
+    except Exception as e:
+        errors.append(f"nager {type(e).__name__}: {e}")
+
+    logger.warning("Holiday lookup failed for %r: %s", country_code, "; ".join(errors))
+    return {"error": f"Holiday data unavailable for {country_code!r}: {'; '.join(errors)}"}
 
 
 # Grouped for workers.py / orchestrator.py

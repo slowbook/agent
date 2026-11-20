@@ -230,8 +230,8 @@ _retrieved_contexts: list[dict] = []
 _original_retrieve = rag_service_module.RAGService.retrieve
 
 
-def _recording_retrieve(self, question: str) -> str:
-    result = _original_retrieve(self, question)
+def _recording_retrieve(self, question: str, *args, **kwargs) -> str:
+    result = _original_retrieve(self, question, *args, **kwargs)
     _retrieved_contexts.append({"query": question, "context": result})
     return result
 
