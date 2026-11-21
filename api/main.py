@@ -43,7 +43,7 @@ for _key in (
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel, Field
 
@@ -128,6 +128,24 @@ def _origins() -> list[str]:
             origin = f"https://{origin}"
         origins.append(origin)
     return origins or ["*"]
+
+
+@app.middleware("http")
+async def catch_unhandled_errors(request: Request, call_next):
+    """Return unexpected errors as JSON *inside* the CORS middleware.
+
+    Starlette's default 500 response is produced outside CORSMiddleware, so it
+    has no CORS headers and browsers only report "Failed to fetch". Registered
+    before CORSMiddleware so CORS wraps it. The traceback goes to the logs.
+    """
+    try:
+        return await call_next(request)
+    except Exception as exc:
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Server error ({type(exc).__name__}): {exc}"},
+        )
 
 
 app.add_middleware(

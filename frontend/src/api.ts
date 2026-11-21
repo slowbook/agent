@@ -48,7 +48,18 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   const headers = new Headers(init.headers);
   const token = getToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  const res = await fetch(`${API_URL}${path}`, { ...init, headers });
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, { ...init, headers });
+  } catch {
+    // The browser hides the reason for network-level failures. The usual
+    // causes: the server is waking up, restarted, or crashed mid-request.
+    throw new ApiError(
+      "Couldn't reach the server, or it stopped responding mid-request. If it was asleep, " +
+        "wait a minute and retry. If it keeps happening, check the API logs on Render.",
+      0,
+    );
+  }
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {

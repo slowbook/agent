@@ -55,7 +55,9 @@ MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "30"))
 MAX_VISION_PAGES = int(os.getenv("MAX_VISION_PAGES", "10"))
 VISION_DELAY_SECONDS = float(os.getenv("VISION_DELAY_SECONDS", "4"))
 SCANNED_TEXT_THRESHOLD = 50   # fewer chars than this => treat page as scanned
-DRAWING_THRESHOLD = 30        # vector paths above this => page likely has a chart
+# Vector paths above this => page likely has a chart or bordered table.
+# (Measured: text pages 0-8, bordered tables 15+, charts 30+.)
+DRAWING_THRESHOLD = 12
 
 
 class _Figure(BaseModel):
@@ -244,14 +246,9 @@ class RAGService:
     def _page_needs_vision(page) -> tuple[bool, bool]:
         """Return (is_scanned, has_visuals)."""
         is_scanned = len(page.get_text().strip()) < SCANNED_TEXT_THRESHOLD
-        has_visuals = bool(page.get_images(full=False))
-        if not has_visuals:
-            try:
-                has_visuals = bool(page.find_tables().tables)
-            except Exception:
-                pass
-        if not has_visuals:
-            has_visuals = len(page.get_drawings()) > DRAWING_THRESHOLD
+        # Don't use page.find_tables(): in PyMuPDF 2.x it loads an ONNX layout
+        # model (~140 MB), which crashes a 512 MB free-tier instance.
+        has_visuals = bool(page.get_images(full=False)) or len(page.get_drawings()) > DRAWING_THRESHOLD
         return is_scanned, has_visuals
 
     def _gemini_page(self, png_bytes: bytes, need_text: bool) -> dict:
