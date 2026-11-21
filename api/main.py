@@ -37,6 +37,7 @@ load_dotenv(BASE_DIR / ".env")
 for _key in (
     "POSTGRES_DB_URI", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
     "MISTRAL_API_KEY", "PINECONE_API_KEY", "FRONTEND_ORIGIN", "JWT_SECRET",
+    "LANGCHAIN_API_KEY", "LANGCHAIN_PROJECT", "LANGCHAIN_TRACING_V2", "LANGSMITH_API_KEY",
 ):
     if _key in os.environ:
         os.environ[_key] = os.environ[_key].strip().strip("'\"").strip()

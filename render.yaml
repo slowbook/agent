@@ -31,8 +31,13 @@ services:
         value: rag-dense
       - key: PINECONE_SPARSE_INDEX
         value: rag-sparse
+      # LangSmith tracing: every agent run, tool call and error per request.
       - key: LANGCHAIN_TRACING_V2
-        value: "false"
+        value: "true"
+      - key: LANGCHAIN_API_KEY
+        sync: false
+      - key: LANGCHAIN_PROJECT
+        value: deep-agent-prod
       # Lock down to your frontend URL once deployed, e.g. https://deep-agent-ui.onrender.com
       - key: FRONTEND_ORIGIN
         value: "*"
